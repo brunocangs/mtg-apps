@@ -9,3 +9,8 @@ build
 
 # Bulk data downloads
 apps/lieutenant-api/data/
+
+# Build artifacts
+*.tsbuildinfo
+test-results/
+playwright-report/

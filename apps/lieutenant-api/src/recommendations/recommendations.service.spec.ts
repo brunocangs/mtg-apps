@@ -3,7 +3,7 @@ import { RecommendationsService } from './recommendations.service';
 import { CommandersService } from '../commanders/commanders.service';
 import { TagGraphService } from '../tag-graph/tag-graph.service';
 import { searchAllCards } from '@mtg-apps/scryfall';
-import type { ScryfallCard } from '@mtg-apps/types';
+import type { ScryfallCard, Color } from '@mtg-apps/types';
 import type { ArchetypeMatch, CardTagScore } from '../tag-graph/tag-graph.service';
 import { ARCHETYPES } from '../tag-graph/archetypes';
 
@@ -148,8 +148,8 @@ describe('RecommendationsService', () => {
   describe('getRecommendations()', () => {
     const req = {
       commanderId: 'cmd-id',
-      currentCardIds: [],
-      colorIdentity: ['W', 'B'] as const,
+      currentCardIds: [] as string[],
+      colorIdentity: ['W', 'B'] as Color[],
     };
 
     it('returns recommendations sorted by score descending', async () => {

@@ -1,0 +1,209 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel in-progress runs for the same PR/branch — stale CI runs are useless
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PNPM_VERSION: "10"
+  NODE_VERSION: "20"
+
+jobs:
+  # ── Detect which paths changed ───────────────────────────────────────────────
+  # A single job computes boolean outputs so all downstream jobs share the same
+  # path-filter logic and don't duplicate the API call to GitHub.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+      contents: read
+    outputs:
+      api:      ${{ steps.filter.outputs.api }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      packages: ${{ steps.filter.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            api:
+              - 'apps/lieutenant-api/**'
+            frontend:
+              - 'apps/lieutenant/**'
+            packages:
+              - 'packages/**'
+              - 'tsconfig.base.json'
+              - 'pnpm-workspace.yaml'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+
+  # ── Build shared packages ────────────────────────────────────────────────────
+  # Compiles @mtg-apps/types and @mtg-apps/scryfall and uploads the dist/
+  # directories as a GitHub Actions artifact so downstream jobs don't repeat
+  # the TypeScript compilation.
+  build-packages:
+    name: Build shared packages
+    runs-on: ubuntu-latest
+    needs: changes
+    if: |
+      needs.changes.outputs.packages == 'true' ||
+      needs.changes.outputs.api      == 'true' ||
+      needs.changes.outputs.frontend == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Build in dependency order: types has no internal deps; scryfall depends on types
+      - run: pnpm --filter @mtg-apps/types    build
+      - run: pnpm --filter @mtg-apps/scryfall build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-dist
+          path: |
+            packages/types/dist
+            packages/scryfall/dist
+          retention-days: 1
+
+  # ── Test @mtg-apps/scryfall ──────────────────────────────────────────────────
+  test-scryfall:
+    name: Test @mtg-apps/scryfall
+    runs-on: ubuntu-latest
+    needs: [changes, build-packages]
+    if: |
+      needs.changes.outputs.packages == 'true' ||
+      needs.changes.outputs.api      == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # ts-jest resolves @mtg-apps/* via moduleNameMapper → src/index.ts,
+      # so no compiled dist is needed for tests. The artifact download is a
+      # no-op here but is kept for consistency if import paths change.
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-dist
+          path: packages
+
+      - run: pnpm --filter @mtg-apps/scryfall test
+
+  # ── Test lieutenant-api ──────────────────────────────────────────────────────
+  # tag-graph.service.spec.ts uses real DuckDB (in-memory, no mock).
+  # pnpm install on ubuntu-latest downloads the linux-x64 prebuilt binary
+  # for @duckdb/node-api automatically — no special setup required.
+  test-api:
+    name: Test lieutenant-api
+    runs-on: ubuntu-latest
+    needs: [changes, build-packages]
+    if: |
+      needs.changes.outputs.api      == 'true' ||
+      needs.changes.outputs.packages == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-dist
+          path: packages
+
+      - run: pnpm --filter lieutenant-api test
+
+  # ── TypeScript check (lieutenant) ────────────────────────────────────────────
+  typecheck-frontend:
+    name: TypeScript (lieutenant)
+    runs-on: ubuntu-latest
+    needs: [changes, build-packages]
+    if: |
+      needs.changes.outputs.frontend == 'true' ||
+      needs.changes.outputs.packages == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-dist
+          path: packages
+
+      # next build runs tsc internally; `tsc --noEmit` is faster for CI feedback
+      - run: npx tsc --noEmit
+        working-directory: apps/lieutenant
+
+  # ── Lint (lieutenant) ────────────────────────────────────────────────────────
+  lint-frontend:
+    name: Lint (lieutenant)
+    runs-on: ubuntu-latest
+    needs: [changes, build-packages]
+    if: |
+      needs.changes.outputs.frontend == 'true' ||
+      needs.changes.outputs.packages == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-dist
+          path: packages
+
+      - run: pnpm --filter lieutenant lint

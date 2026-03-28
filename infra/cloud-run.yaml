@@ -1,0 +1,195 @@
+# Cloud Run service definition — declarative source of truth.
+#
+# Apply with:
+#   gcloud run services replace infra/cloud-run.yaml --region=us-central1
+#
+# Replace all YOUR_* placeholders before applying.
+# GitHub Actions (deploy.yml) manages the image tag on each deploy;
+# this file manages everything else (scaling, volumes, probes, IAM).
+#
+# One-time GCP bootstrap (run locally with owner permissions):
+#
+#   # 1. Enable APIs
+#   gcloud services enable run.googleapis.com artifactregistry.googleapis.com \
+#     secretmanager.googleapis.com iam.googleapis.com iamcredentials.googleapis.com \
+#     storage.googleapis.com --project=YOUR_PROJECT_ID
+#
+#   # 2. Artifact Registry repo
+#   gcloud artifacts repositories create lieutenant \
+#     --repository-format=docker --location=us-central1 \
+#     --project=YOUR_PROJECT_ID
+#
+#   # 3. GCS bucket for bulk data persistence (same region = no egress cost)
+#   gcloud storage buckets create gs://YOUR_PROJECT_ID-lieutenant-data \
+#     --location=us-central1 --uniform-bucket-level-access \
+#     --project=YOUR_PROJECT_ID
+#
+#   # 4. Service accounts
+#   gcloud iam service-accounts create lieutenant-api-sa \
+#     --display-name="Lieutenant API runtime SA" --project=YOUR_PROJECT_ID
+#   gcloud iam service-accounts create lieutenant-deploy-sa \
+#     --display-name="Lieutenant deploy CI SA" --project=YOUR_PROJECT_ID
+#
+#   # 5. Grant runtime SA permissions
+#   # Read/write bulk data files via GCS FUSE
+#   gcloud storage buckets add-iam-policy-binding gs://YOUR_PROJECT_ID-lieutenant-data \
+#     --member=serviceAccount:lieutenant-api-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+#     --role=roles/storage.objectAdmin
+#   # Read FRONTEND_URL from Secret Manager
+#   gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
+#     --member=serviceAccount:lieutenant-api-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+#     --role=roles/secretmanager.secretAccessor
+#
+#   # 6. Grant deploy SA permissions
+#   gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
+#     --member=serviceAccount:lieutenant-deploy-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+#     --role=roles/artifactregistry.writer
+#   gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
+#     --member=serviceAccount:lieutenant-deploy-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+#     --role=roles/run.admin
+#   gcloud iam service-accounts add-iam-policy-binding \
+#     lieutenant-api-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+#     --member=serviceAccount:lieutenant-deploy-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+#     --role=roles/iam.serviceAccountUser
+#
+#   # 7. Workload Identity Federation (keyless GitHub Actions auth — no JSON keys)
+#   gcloud iam workload-identity-pools create github-pool \
+#     --location=global --project=YOUR_PROJECT_ID
+#   gcloud iam workload-identity-pools providers create-oidc github-provider \
+#     --workload-identity-pool=github-pool --location=global \
+#     --issuer-uri=https://token.actions.githubusercontent.com \
+#     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository" \
+#     --attribute-condition="assertion.repository == 'YOUR_GITHUB_ORG/mtg-apps'" \
+#     --project=YOUR_PROJECT_ID
+#   # Bind deploy SA to the WIF provider (scoped to this repo only)
+#   POOL="projects/$(gcloud projects describe YOUR_PROJECT_ID --format='value(projectNumber)')/locations/global/workloadIdentityPools/github-pool/providers/github-provider"
+#   gcloud iam service-accounts add-iam-policy-binding \
+#     lieutenant-deploy-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+#     --role=roles/iam.workloadIdentityUser \
+#     --member="principalSet://iam.googleapis.com/${POOL}/attribute.repository/YOUR_GITHUB_ORG/mtg-apps"
+#
+#   # 8. Secret Manager secret for FRONTEND_URL
+#   echo -n "https://your-app.vercel.app" | \
+#     gcloud secrets create lieutenant-frontend-url --data-file=- --project=YOUR_PROJECT_ID
+#
+#   # 9. GitHub repository secrets (Settings → Secrets → Actions):
+#   #   GCP_WORKLOAD_IDENTITY_PROVIDER  = projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+#   #   GCP_DEPLOY_SA_EMAIL             = lieutenant-deploy-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com
+#   #   GCP_CLOUDRUN_SA_EMAIL           = lieutenant-api-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com
+#   #   CLOUD_RUN_SERVICE_URL           = https://lieutenant-api-HASH-uc.a.run.app  (fill after first deploy)
+#   #   VERCEL_TOKEN                    = (from vercel.com/account/tokens)
+#   #
+#   # GitHub repository variables (Settings → Variables → Actions):
+#   #   GCP_REGION    = us-central1
+#   #   GAR_REPO      = us-central1-docker.pkg.dev/YOUR_PROJECT_ID/lieutenant
+#
+#   # 10. Vercel project setup (run once locally from apps/lieutenant/)
+#   #   vercel link         # creates .vercel/project.json — commit this file
+#   #   vercel env add API_URL production   # set to Cloud Run URL
+
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: lieutenant-api
+  annotations:
+    run.googleapis.com/launch-stage: GA
+    # Allow unauthenticated public traffic (the Next.js frontend calls this)
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        # ── Scaling (minimize spend) ──────────────────────────────────────────
+        # Scale to zero when idle — no requests = no cost
+        autoscaling.knative.dev/minScale: "0"
+        # Hard cap on concurrent instances to bound monthly spend
+        autoscaling.knative.dev/maxScale: "2"
+
+        # ── CPU policy ────────────────────────────────────────────────────────
+        # cpu-throttling: CPU is near-zero when not handling a request (saves cost)
+        run.googleapis.com/cpu-throttling: "true"
+        # startup-cpu-boost: full CPU for the first 10s regardless of throttling.
+        # Critical: TagGraphService.onModuleInit() builds the DuckDB in-memory
+        # index from oracle_cards.json (~60MB) on every cold start. Without this
+        # the index build runs on throttled CPU and cold starts are very slow.
+        run.googleapis.com/startup-cpu-boost: "true"
+
+    spec:
+      serviceAccountName: lieutenant-api-sa@YOUR_PROJECT_ID.iam.gserviceaccount.com
+
+      # 300s to handle slow Scryfall bulk API calls from within the container
+      timeoutSeconds: 300
+
+      # 80 concurrent requests per instance (Cloud Run default)
+      containerConcurrency: 80
+
+      containers:
+        - name: lieutenant-api
+          # Image tag is managed by GitHub Actions (deploy.yml).
+          # Replace with the actual image URL from your Artifact Registry.
+          image: us-central1-docker.pkg.dev/YOUR_PROJECT_ID/lieutenant/lieutenant-api:latest
+
+          resources:
+            limits:
+              # DuckDB in-memory index: ~256-512MB for oracle_cards + card_tags.
+              # Node.js overhead: ~150MB. 1Gi provides a comfortable margin.
+              memory: 1Gi
+              cpu: "1"
+
+          ports:
+            - name: http1
+              containerPort: 3001
+
+          env:
+            - name: PORT
+              value: "3001"
+            - name: NODE_ENV
+              value: production
+            # FRONTEND_URL is stored in Secret Manager to avoid hardcoding the
+            # Vercel domain here. Update the secret when the Vercel domain changes.
+            - name: FRONTEND_URL
+              valueFrom:
+                secretKeyRef:
+                  name: lieutenant-frontend-url
+                  key: latest
+
+          # Startup probe: Cloud Run will not route traffic until this passes.
+          # Budget: 30 checks × 5s = 150s. Covers the worst-case cold start where
+          # DuckDB must read and index all bulk data files from the GCS FUSE mount.
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 3001
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+
+          # Liveness probe: if the app stops responding, Cloud Run restarts it.
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3001
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            failureThreshold: 3
+
+          volumeMounts:
+            # GCS FUSE mount: oracle_cards.json and card_tags.json live here.
+            # Files survive container restarts and are shared across instances.
+            # The runtime SA needs roles/storage.objectAdmin on the bucket.
+            - name: gcs-data
+              mountPath: /app/data
+
+      volumes:
+        - name: gcs-data
+          csi:
+            driver: gcsfuse.run.googleapis.com
+            volumeAttributes:
+              bucketName: YOUR_PROJECT_ID-lieutenant-data
+              # implicit-dirs: required so the /app/data/ prefix is visible as
+              # a directory even before any files are written to the bucket.
+              mountOptions: implicit-dirs
+
+  traffic:
+    - percent: 100
+      latestRevision: true

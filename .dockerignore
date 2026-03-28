@@ -1,0 +1,42 @@
+# .dockerignore is relative to the build context (monorepo root).
+# Build command: docker build -f apps/lieutenant-api/Dockerfile .
+
+# Version control
+.git
+.gitignore
+.github
+
+# Frontend — entirely separate deploy target (Vercel), not needed in API image
+apps/lieutenant/
+
+# Local node_modules — pnpm install runs inside Docker stages
+node_modules/
+apps/*/node_modules/
+packages/*/node_modules/
+
+# Compiled output — rebuilt inside Docker
+apps/*/dist/
+packages/*/dist/
+*.tsbuildinfo
+
+# Bulk data — large files not in git; mounted via GCS FUSE at runtime
+apps/lieutenant-api/data/
+**/*.json.tmp
+
+# Test artifacts
+coverage/
+test-results/
+playwright-report/
+**/*.spec.ts
+**/*.e2e-spec.ts
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.log
+
+# Local environment files
+.env
+.env.local
+.env.*.local
