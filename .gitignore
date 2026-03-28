@@ -1,0 +1,11 @@
+node_modules
+dist
+.next
+build
+.env
+.env.local
+*.log
+.DS_Store
+
+# Bulk data downloads
+apps/lieutenant-api/data/
