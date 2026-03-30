@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "lieutenant",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "lieutenant", "dev"],
+      "port": 3000
+    },
+    {
+      "name": "lieutenant-api",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "lieutenant-api", "dev"],
+      "port": 3001
+    }
+  ]
+}

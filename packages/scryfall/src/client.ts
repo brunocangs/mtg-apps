@@ -8,21 +8,41 @@ import type {
 } from '@mtg-apps/types';
 import { SCRYFALL_BASE, TAGGER_GRAPHQL, RATE_LIMIT_MS } from './constants';
 
+const MAX_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 1000;
+
 async function fetchScryfall<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${SCRYFALL_BASE}${path}`;
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      ...init?.headers,
-    },
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ details: res.statusText })) as { details?: string };
-    throw new Error(`Scryfall ${res.status}: ${err.details ?? res.statusText}`);
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...init?.headers,
+      },
+    });
+
+    if (res.status === 429 && attempt < MAX_RETRIES) {
+      const retryAfter = res.headers.get('Retry-After');
+      const delayMs = retryAfter
+        ? parseInt(retryAfter, 10) * 1000
+        : DEFAULT_RETRY_DELAY_MS;
+      await sleep(delayMs);
+      continue;
+    }
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ details: res.statusText })) as { details?: string };
+      throw new Error(`Scryfall ${res.status}: ${err.details ?? res.statusText}`);
+    }
+
+    return res.json() as Promise<T>;
   }
-  return res.json() as Promise<T>;
+
+  // Unreachable, but TypeScript needs a return
+  throw new Error(`Scryfall: max retries exhausted for ${path}`);
 }
 
 function sleep(ms: number) {

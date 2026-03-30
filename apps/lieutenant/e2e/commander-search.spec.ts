@@ -183,6 +183,51 @@ test.describe('error states', () => {
 
 test.describe('builder page', () => {
   test('shows commander name from URL param', async ({ page }) => {
+    // Builder resolves commander name via API — mock the search endpoint
+    await page.route(
+      (url) => url.pathname === '/api/commanders',
+      (route) =>
+        route.fulfill({
+          json: {
+            object: 'list',
+            has_more: false,
+            data: [
+              {
+                id: 'atraxa-001',
+                oracle_id: 'atraxa-oracle',
+                name: "Atraxa, Praetors' Voice",
+                lang: 'en',
+                released_at: '2016-11-11',
+                uri: '',
+                scryfall_uri: '',
+                layout: 'normal',
+                mana_cost: '{G}{W}{U}{B}',
+                cmc: 4,
+                type_line: 'Legendary Creature — Phyrexian Angel Horror',
+                color_identity: ['W', 'U', 'B', 'G'],
+                keywords: [],
+                legalities: { commander: 'legal' },
+                image_uris: {
+                  small: 'https://cards.scryfall.io/small/atraxa.jpg',
+                  normal: 'https://cards.scryfall.io/normal/atraxa.jpg',
+                  large: 'https://cards.scryfall.io/large/atraxa.jpg',
+                  png: 'https://cards.scryfall.io/png/atraxa.png',
+                  art_crop: 'https://cards.scryfall.io/art_crop/atraxa.jpg',
+                  border_crop: 'https://cards.scryfall.io/border_crop/atraxa.jpg',
+                },
+                prices: {},
+                related_uris: {},
+                purchase_uris: {},
+                set: 'cm2',
+                set_name: 'Test',
+                rarity: 'mythic',
+              },
+            ],
+          },
+        }),
+    );
+    await page.route('/api/recommendations', (route) => route.fulfill({ json: [] }));
+
     await page.goto("/builder?commander=Atraxa%2C+Praetors'+Voice");
     await expect(page.getByText(/Atraxa, Praetors' Voice/)).toBeVisible();
   });

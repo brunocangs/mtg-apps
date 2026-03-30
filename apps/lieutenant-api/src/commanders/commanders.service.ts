@@ -1,9 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { searchCommanders, getCard, autocompleteCommanders } from '@mtg-apps/scryfall';
 import type { ScryfallCard, Color, ScryfallList } from '@mtg-apps/types';
 
 @Injectable()
 export class CommandersService {
+  private readonly logger = new Logger(CommandersService.name);
+
   search(q = '', page = 1): Promise<ScryfallList<ScryfallCard>> {
     return searchCommanders(q);
   }
@@ -15,8 +17,9 @@ export class CommandersService {
   async autocomplete(q: string): Promise<string[]> {
     try {
       return await autocompleteCommanders(q);
-    } catch {
-      return [];
+    } catch (error) {
+      this.logger.error(`Autocomplete failed for "${q}": ${error instanceof Error ? error.message : error}`);
+      throw error;
     }
   }
 
