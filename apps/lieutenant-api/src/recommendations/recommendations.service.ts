@@ -1,7 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { CommandersService } from '../commanders/commanders.service';
 import { TagGraphService } from '../tag-graph/tag-graph.service';
-import { searchAllCards } from '@mtg-apps/scryfall';
+import { searchCards } from '@mtg-apps/scryfall';
 import type {
   CardRecommendation,
   RecommendationRequest,
@@ -11,6 +11,8 @@ import type {
 
 @Injectable()
 export class RecommendationsService {
+  private readonly logger = new Logger(RecommendationsService.name);
+
   constructor(
     private readonly commandersService: CommandersService,
     private readonly tagGraphService: TagGraphService,
@@ -27,7 +29,9 @@ export class RecommendationsService {
     const strategyQuery = req.strategy ? ` ${req.strategy}` : '';
     const query = `${colorQuery}${strategyQuery} -banned:commander`;
 
-    const candidates = await searchAllCards(query).catch(() => [] as ScryfallCard[]);
+    this.logger.log(`Fetching candidates: ${query}`);
+    const result = await searchCards(query, 1);
+    const candidates = result.data;
 
     const currentSet = new Set(req.currentCardIds);
     const filtered = candidates
